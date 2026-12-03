@@ -67,8 +67,8 @@ def figure_from_tool(plot_func, *args, **kwargs):
 
 
 @st.cache_data(show_spinner=False)
-def make_animation(rec, ky, beta, slope):
-    return lf.sliding_animation(rec, ky, beta, slope)
+def make_animation(rec, ky, beta, slope, fs):
+    return lf.sliding_animation(rec, ky, beta, slope, fs)
 
 
 def fmt_table(rows):
@@ -111,21 +111,20 @@ mode = st.sidebar.radio("How to give the yield acceleration",
 slope = None
 ky_direct = None
 if mode == "From soil parameters":
-    c = st.sidebar.number_input("Cohesion c' (kPa)", 0.0, 500.0, 5.0, 0.5)
-    phi = st.sidebar.number_input("Friction angle φ' (deg)", 0.0, 89.0, 30.0, 0.5)
-    gamma = st.sidebar.number_input("Unit weight γ (kN/m³)", 10.0, 30.0, 16.0, 0.5)
-    z = st.sidebar.number_input("Depth of slip plane z (m)", 0.1, 100.0, 1.0, 0.1)
-    beta = st.sidebar.number_input("Slope angle β (deg)", 1.0, 89.0, 35.0, 0.5)
+    st.sidebar.caption("Drag the sliders: the picture and results update at once.")
+    c = st.sidebar.slider("Cohesion c' (kPa)", 0.0, 50.0, 5.0, 0.5)
+    phi = st.sidebar.slider("Friction angle φ' (deg)", 0.0, 50.0, 30.0, 0.5)
+    gamma = st.sidebar.slider("Unit weight γ (kN/m³)", 12.0, 25.0, 16.0, 0.5)
+    z = st.sidebar.slider("Depth of slip plane z (m)", 0.2, 20.0, 1.0, 0.1)
+    beta = st.sidebar.slider("Slope angle β (deg)", 5.0, 70.0, 35.0, 0.5)
     dry = st.sidebar.checkbox("Dry slope (no water table)", value=False)
-    dw = None if dry else st.sidebar.number_input(
-        "Water table depth dw (m)", 0.0, 100.0, 1.0, 0.1)
+    dw = None if dry else st.sidebar.slider("Water table depth dw (m)", 0.0, 20.0, 0.5, 0.1)
     slope = {"name": "slope", "c": c, "phi": phi, "gamma": gamma,
              "z": z, "beta": beta, "dw": dw}
 else:
-    ky_direct = st.sidebar.number_input("Yield acceleration ky (g)", 0.001, 2.0, 0.10, 0.005,
-                                        format="%.3f")
-    beta_sketch = st.sidebar.number_input("Slope angle β for the picture (deg)",
-                                          5.0, 80.0, 30.0, 1.0)
+    ky_direct = st.sidebar.slider("Yield acceleration ky (g)", 0.005, 1.0, 0.10, 0.005,
+                                  format="%.3f")
+    beta_sketch = st.sidebar.slider("Slope angle β for the picture (deg)", 5.0, 70.0, 30.0, 1.0)
 
 # ---------------------------------------------------------------------------
 # Steps 1 and 2: stability
@@ -182,8 +181,25 @@ with tab_res:
         st.image(lf.slope_sketch(beta_draw, ky, slope=slope,
                                  fs=step1["FS"] if step1 else None, result=res_live,
                                  record_name=rec_live["name"] if rec_live else None),
-                 caption="Live picture: changes when you change the inputs "
-                         "(schematic, not to scale)")
+                 caption="Live picture: changes when you change the inputs. Block colour: "
+                         "green = stable, orange = marginal (FS < 1.3), red = fails (FS ≤ 1). "
+                         "Schematic, not to scale.")
+
+        # animation starts by itself once a record is uploaded
+        if rec_live is not None:
+            st.subheader(f"Animation: {rec_live['name']}")
+            if res_live["D_max_cm"] == 0:
+                st.success("ky ≥ PGA: the block does not slide in this earthquake (D = 0).")
+            else:
+                with st.spinner("Making the animation (about 10 seconds)..."):
+                    gif = make_animation(rec_live, ky, beta_draw, slope,
+                                         step1["FS"] if step1 else None)
+                st.image(gif)
+                st.download_button("Download animation (GIF)", gif,
+                                   f"newmark_{rec_live['name']}.gif", "image/gif")
+        elif ky is not None and np.isfinite(ky):
+            st.info("Upload an .AT2 record in the sidebar: the block will then slide "
+                    "in an animation here.")
 
     if step1 is not None:
         m1, m2, m3 = st.columns(3)
@@ -236,16 +252,7 @@ with tab_hist:
             png = figure_from_tool(nt._plot_history, rec, ky)
             st.image(png, caption="Acceleration, relative velocity and displacement "
                                   "for the governing polarity")
-
-            st.subheader("Animation")
-            st.caption("The block slides down the slope while a(t), v rel and D are drawn. "
-                       "Takes about 10-20 seconds to make.")
-            if st.button("Make animation"):
-                with st.spinner("Drawing the frames..."):
-                    gif = make_animation(rec, ky, beta_draw, slope)
-                st.image(gif)
-                st.download_button("Download animation (GIF)", gif,
-                                   f"newmark_{rec['name']}.gif", "image/gif")
+            st.caption("The sliding animation is on the Results tab.")
 
 # ---- D vs ky curve ---------------------------------------------------------
 with tab_curve:

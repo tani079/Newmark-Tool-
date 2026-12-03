@@ -29,6 +29,17 @@ WATER = "#2f7fc1"
 SLIP = "#222222"
 TEXT = "#333333"
 
+
+def block_colour(fs):
+    """Colour of the block from the factor of safety."""
+    if fs is None:
+        return BLOCK_DRY
+    if fs <= 1.0:
+        return "#c0392b"      # red: fails without earthquake
+    if fs < 1.3:
+        return "#e08a1e"      # orange: marginal
+    return "#2e8b57"          # green: stable
+
 L_SLOPE = 10.0      # drawn slope length
 D_SLIP = 1.3        # drawn (perpendicular) depth of the slip plane
 BLOCK_W = 1.8       # drawn block length along the slope
@@ -58,7 +69,7 @@ def _block_xy(e, n, t0):
                      _pt(e, n, t0 + BLOCK_W, 0.0), _pt(e, n, t0, 0.0)])
 
 
-def _draw_slope(ax, beta, z=None, dw=None, wet=False):
+def _draw_slope(ax, beta, z=None, dw=None, colour=BLOCK_DRY):
     """Draw ground, slip plane, water table and the block. Returns the block patch."""
     from matplotlib.patches import Polygon
     e, n = _geometry(beta)
@@ -85,7 +96,7 @@ def _draw_slope(ax, beta, z=None, dw=None, wet=False):
                 label="water table")
 
     block = Polygon(_block_xy(e, n, BLOCK_T0), closed=True,
-                    fc=BLOCK_WET if wet else BLOCK_DRY, ec="black", lw=1.2, zorder=5)
+                    fc=colour, ec="black", lw=1.2, zorder=5)
     ax.add_patch(block)
 
     # arrow showing the sliding direction
@@ -119,10 +130,9 @@ def slope_sketch(beta, ky, slope=None, fs=None, result=None, record_name=None):
     result: dict from newmark_both_polarities (or None when no record yet)
     """
     plt = _plt()
-    wet = bool(slope and slope.get("dw") is not None and slope["dw"] < slope["z"])
     fig, ax = plt.subplots(figsize=(8.0, 4.6))
     _draw_slope(ax, beta, z=slope["z"] if slope else None,
-                dw=slope.get("dw") if slope else None, wet=wet)
+                dw=slope.get("dw") if slope else None, colour=block_colour(fs))
 
     # inputs (top left)
     if slope:
@@ -154,14 +164,14 @@ def slope_sketch(beta, ky, slope=None, fs=None, result=None, record_name=None):
         lines.append("D: upload a record")
     ax.text(0.99, 0.20, "\n".join(lines), transform=ax.transAxes, va="bottom", ha="right",
             fontsize=9, color=TEXT, family="monospace",
-            bbox=dict(boxstyle="round,pad=0.5", fc="#f3f8f9", ec=BLOCK_DRY))
+            bbox=dict(boxstyle="round,pad=0.5", fc="#f7f7f7", ec=block_colour(fs), lw=2))
     return _fig_bytes(fig)
 
 
 # ---------------------------------------------------------------------------
 # Animation
 # ---------------------------------------------------------------------------
-def sliding_animation(rec, ky, beta, slope=None, n_frames=110, fps=12):
+def sliding_animation(rec, ky, beta, slope=None, fs=None, n_frames=80, fps=10):
     """GIF bytes: block sliding on the slope with a, v and D growing in time.
 
     Uses the governing polarity, as in the Time histories plot.
@@ -178,13 +188,13 @@ def sliding_animation(rec, ky, beta, slope=None, n_frames=110, fps=12):
     # exaggerate the movement so the final slide is about 2 drawing units
     scale = 2.0 / d_final if d_final > 1e-6 else 0.0
 
-    wet = bool(slope and slope.get("dw") is not None and slope["dw"] < slope["z"])
+    colour = block_colour(fs)
     fig = plt.figure(figsize=(7.2, 9.0))
     gs = fig.add_gridspec(4, 1, height_ratios=[3.6, 1, 1, 1], hspace=0.38,
                           left=0.11, right=0.97, top=0.96, bottom=0.06)
     ax0 = fig.add_subplot(gs[0])
     block, e, n = _draw_slope(ax0, beta, z=slope["z"] if slope else None,
-                              dw=slope.get("dw") if slope else None, wet=wet)
+                              dw=slope.get("dw") if slope else None, colour=colour)
     title = ax0.set_title("", fontsize=11, loc="left")
     label = ax0.text(0.01, 0.97, "", transform=ax0.transAxes, va="top", fontsize=10,
                      family="monospace")
@@ -192,7 +202,6 @@ def sliding_animation(rec, ky, beta, slope=None, n_frames=110, fps=12):
         ax0.text(0.99, 0.97, "block movement exaggerated", transform=ax0.transAxes,
                  va="top", ha="right", fontsize=8, color="0.4")
 
-    colour = BLOCK_WET if wet else BLOCK_DRY
     axs = [fig.add_subplot(gs[i]) for i in (1, 2, 3)]
     series = [(a, "a (g)"), (v, "v rel (cm/s)"), (d, "D (cm)")]
     live, cursors = [], []
@@ -229,7 +238,7 @@ def sliding_animation(rec, ky, beta, slope=None, n_frames=110, fps=12):
 
     anim = FuncAnimation(fig, update, frames=len(idx), blit=False)
     path = os.path.join(tempfile.mkdtemp(), "anim.gif")
-    anim.save(path, writer=PillowWriter(fps=fps), dpi=85)
+    anim.save(path, writer=PillowWriter(fps=fps), dpi=75)
     plt.close(fig)
     with open(path, "rb") as f:
         return f.read()
