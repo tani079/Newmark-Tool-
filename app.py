@@ -15,6 +15,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import live_figures as lf
 import newmark_tool as nt
@@ -64,11 +65,6 @@ def figure_from_tool(plot_func, *args, **kwargs):
     plot_func(*args, path, **kwargs)
     with open(path, "rb") as f:
         return f.read()
-
-
-@st.cache_data(show_spinner=False)
-def make_animation(rec, ky, beta, slope, fs):
-    return lf.sliding_animation(rec, ky, beta, slope, fs)
 
 
 def fmt_table(rows):
@@ -169,38 +165,6 @@ with tab_res:
     if error:
         st.error(error)
 
-    # live picture of the slope with the inputs and the results
-    if not error:
-        rec_live, res_live = None, None
-        if records and ky is not None and np.isfinite(ky):
-            names_live = [r["name"] for r in records]
-            pick_live = (st.selectbox("Record shown in the picture", names_live)
-                         if len(records) > 1 else names_live[0])
-            rec_live = records[names_live.index(pick_live)]
-            res_live = nt.newmark_both_polarities(rec_live["acc_g"], rec_live["dt"], ky)
-        st.image(lf.slope_sketch(beta_draw, ky, slope=slope,
-                                 fs=step1["FS"] if step1 else None, result=res_live,
-                                 record_name=rec_live["name"] if rec_live else None),
-                 caption="Live picture: changes when you change the inputs. Block colour: "
-                         "green = stable, orange = marginal (FS < 1.3), red = fails (FS ≤ 1). "
-                         "Schematic, not to scale.")
-
-        # animation starts by itself once a record is uploaded
-        if rec_live is not None:
-            st.subheader(f"Animation: {rec_live['name']}")
-            if res_live["D_max_cm"] == 0:
-                st.success("ky ≥ PGA: the block does not slide in this earthquake (D = 0).")
-            else:
-                with st.spinner("Making the animation (about 10 seconds)..."):
-                    gif = make_animation(rec_live, ky, beta_draw, slope,
-                                         step1["FS"] if step1 else None)
-                st.image(gif)
-                st.download_button("Download animation (GIF)", gif,
-                                   f"newmark_{rec_live['name']}.gif", "image/gif")
-        elif ky is not None and np.isfinite(ky):
-            st.info("Upload an .AT2 record in the sidebar: the block will then slide "
-                    "in an animation here.")
-
     if step1 is not None:
         m1, m2, m3 = st.columns(3)
         m1.metric("Static factor of safety FS", f"{step1['FS']:.3f}")
@@ -238,6 +202,36 @@ with tab_res:
         st.download_button("Download Step 3 table (CSV)", df.to_csv(index=False),
                            "step3_newmark_displacement.csv", "text/csv")
 
+    # ---- live picture and animation, at the bottom of the Results tab ----
+    if not error:
+        st.divider()
+        st.subheader("Live picture")
+        rec_live, res_live = None, None
+        if records and ky is not None and np.isfinite(ky):
+            names_live = [r["name"] for r in records]
+            pick_live = (st.selectbox("Record shown in the picture", names_live)
+                         if len(records) > 1 else names_live[0])
+            rec_live = records[names_live.index(pick_live)]
+            res_live = nt.newmark_both_polarities(rec_live["acc_g"], rec_live["dt"], ky)
+        fs_now = step1["FS"] if step1 else None
+
+        col_pic, col_anim = st.columns([1, 1.25])
+        with col_pic:
+            st.image(lf.slope_sketch(beta_draw, ky, slope=slope, fs=fs_now, result=res_live,
+                                     record_name=rec_live["name"] if rec_live else None),
+                     caption="Changes with the inputs. Block colour: green = stable, "
+                             "orange = marginal (FS < 1.3), red = fails (FS ≤ 1). "
+                             "Schematic, not to scale.")
+        with col_anim:
+            if rec_live is None:
+                st.info("Upload an .AT2 record in the sidebar, then press Play here "
+                        "to watch the block slide.")
+            elif res_live["D_max_cm"] == 0:
+                st.success("ky ≥ PGA: the block does not slide in this earthquake (D = 0).")
+            else:
+                components.html(lf.live_animation_html(rec_live, ky, beta_draw, slope, fs_now),
+                                height=680)
+
 # ---- Time histories --------------------------------------------------------
 with tab_hist:
     if not records or ky is None or not np.isfinite(ky):
@@ -252,7 +246,7 @@ with tab_hist:
             png = figure_from_tool(nt._plot_history, rec, ky)
             st.image(png, caption="Acceleration, relative velocity and displacement "
                                   "for the governing polarity")
-            st.caption("The sliding animation is on the Results tab.")
+            st.caption("The sliding animation is at the bottom of the Results tab.")
 
 # ---- D vs ky curve ---------------------------------------------------------
 with tab_curve:

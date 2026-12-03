@@ -4,8 +4,9 @@ Live pictures for the Newmark app. They are redrawn from the current inputs:
 
   slope_sketch(...)      the slope, slip plane, water table and block, with
                          the inputs and results written on the picture
-  sliding_animation(...) GIF: the block slides down the slope while
-                         a(t), v_rel(t) and D(t) are drawn
+  live_animation_html(...) animation that runs in the browser: the block
+                         slides down the slope while a(t), v_rel(t) and D(t)
+                         are drawn (Play / Pause / time slider)
 
 The sketch is schematic: the slope angle is true, the depths of the slip
 plane and the water table are drawn in proportion to each other but not to
@@ -169,76 +170,125 @@ def slope_sketch(beta, ky, slope=None, fs=None, result=None, record_name=None):
 
 
 # ---------------------------------------------------------------------------
-# Animation
+# Animation in the browser (HTML + JavaScript, no waiting on the server)
 # ---------------------------------------------------------------------------
-def sliding_animation(rec, ky, beta, slope=None, fs=None, n_frames=80, fps=10):
-    """GIF bytes: block sliding on the slope with a, v and D growing in time.
-
-    Uses the governing polarity, as in the Time histories plot.
-    """
-    plt = _plt()
-    from matplotlib.animation import FuncAnimation, PillowWriter
-
+def live_animation_html(rec, ky, beta, slope=None, fs=None, max_points=900):
+    """HTML page with a canvas animation of the governing polarity."""
+    import json
     both = nt.newmark_both_polarities(rec["acc_g"], rec["dt"], ky)
     sign = 1.0 if both["governing_polarity"] == "+" else -1.0
     res = nt.newmark_rigid(sign * rec["acc_g"], rec["dt"], ky)
     t, a, v, d = res["time"], res["acc_g"], res["v_rel_cms"], res["d_rel_cm"]
-    d_final = float(d[-1])
 
-    # exaggerate the movement so the final slide is about 2 drawing units
-    scale = 2.0 / d_final if d_final > 1e-6 else 0.0
+    # thin the series for the browser, keeping the peaks of a(t)
+    step = max(1, int(math.ceil(len(t) / max_points)))
+    keep = np.arange(0, len(t), step)
+    if step > 1:
+        peaks = [i + int(np.argmax(np.abs(a[i:i + step]))) for i in keep]
+        keep = np.unique(np.concatenate([keep, peaks, [len(t) - 1]]))
+    r = lambda x: [round(float(y), 5) for y in x[keep]]
 
-    colour = block_colour(fs)
-    fig = plt.figure(figsize=(7.2, 9.0))
-    gs = fig.add_gridspec(4, 1, height_ratios=[3.6, 1, 1, 1], hspace=0.38,
-                          left=0.11, right=0.97, top=0.96, bottom=0.06)
-    ax0 = fig.add_subplot(gs[0])
-    block, e, n = _draw_slope(ax0, beta, z=slope["z"] if slope else None,
-                              dw=slope.get("dw") if slope else None, colour=colour)
-    title = ax0.set_title("", fontsize=11, loc="left")
-    label = ax0.text(0.01, 0.97, "", transform=ax0.transAxes, va="top", fontsize=10,
-                     family="monospace")
-    if scale:
-        ax0.text(0.99, 0.97, "block movement exaggerated", transform=ax0.transAxes,
-                 va="top", ha="right", fontsize=8, color="0.4")
+    wl = None
+    if slope and slope.get("dw") is not None and slope.get("z"):
+        wl = min(slope["dw"] / slope["z"], 1.6)
+    data = {"t": r(t), "a": r(a), "v": r(v), "d": r(d), "ky": float(ky),
+            "beta": float(beta), "wl": wl, "colour": block_colour(fs),
+            "name": rec["name"], "pol": both["governing_polarity"],
+            "D": float(d[-1]), "vmax": float(res["v_max_cms"])}
+    return _HTML.replace("__DATA__", json.dumps(data))
 
-    axs = [fig.add_subplot(gs[i]) for i in (1, 2, 3)]
-    series = [(a, "a (g)"), (v, "v rel (cm/s)"), (d, "D (cm)")]
-    live, cursors = [], []
-    for ax, (y, name) in zip(axs, series):
-        ax.plot(t, y, color="0.85", lw=0.6)
-        ln, = ax.plot([], [], color="0.15" if ax is axs[0] else colour, lw=0.9)
-        live.append(ln)
-        cursors.append(ax.axvline(0, color="0.3", lw=1))
-        ax.set_ylabel(name, fontsize=9)
-        ax.set_xlim(t[0], t[-1])
-        ax.grid(True, ls=":", lw=0.5)
-        ax.tick_params(labelsize=8)
-    axs[0].axhline(ky, color="#b23a3a", ls="--", lw=1)
-    axs[0].text(t[-1], ky, f"ky = {ky:.3f} g ", color="#b23a3a", fontsize=8,
-                ha="right", va="bottom")
-    axs[1].set_ylim(0, max(v.max() * 1.15, 1e-3))
-    axs[2].set_ylim(0, max(d.max() * 1.15, 1e-3))
-    axs[2].set_xlabel("Time (s)", fontsize=9)
 
-    idx = np.linspace(1, len(t) - 1, n_frames).astype(int)
-    idx = np.concatenate([idx, np.full(fps, len(t) - 1)])     # hold the last frame 1 s
+_HTML = r"""
+<div id="wrap" style="font-family:sans-serif;color:#333">
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+    <button id="play" style="padding:5px 14px;border:1px solid #888;border-radius:6px;background:#fff;cursor:pointer">&#9654; Play</button>
+    <button id="restart" style="padding:5px 10px;border:1px solid #888;border-radius:6px;background:#fff;cursor:pointer">&#8634; Restart</button>
+    <label style="font-size:13px">Speed
+      <select id="speed"><option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
+      <option value="2">2&times;</option><option value="4">4&times;</option></select></label>
+    <input id="slider" type="range" min="0" max="1000" value="0" style="flex:1;min-width:150px">
+    <span id="clock" style="font-family:monospace;font-size:13px;min-width:70px;text-align:xR"></span>
+  </div>
+  <canvas id="scene" style="width:100%;height:280px;display:block"></canvas>
+  <canvas id="plots" style="width:100%;height:330px;display:block"></canvas>
+</div>
+<script>
+const D = __DATA__;
+const N = D.t.length, T = D.t[N-1];
+const scene = document.getElementById('scene'), plots = document.getElementById('plots');
+const btn = document.getElementById('play'), slider = document.getElementById('slider');
+const clock = document.getElementById('clock'), speedSel = document.getElementById('speed');
+let time = 0, playing = false, last = null;
 
-    def update(k):
-        i = idx[k]
-        for ln, (y, _) in zip(live, series):
-            ln.set_data(t[:i + 1], y[:i + 1])
-        for c in cursors:
-            c.set_xdata([t[i], t[i]])
-        block.set_xy(_block_xy(e, n, BLOCK_T0 - d[i] * scale))
-        state = "SLIDING" if v[i] > 0 else "at rest"
-        label.set_text(f"{state}\nD = {d[i]:.2f} cm")
-        title.set_text(f"{rec['name']}   t = {t[i]:.2f} s")
-        return [block, label, title, *live, *cursors]
+function fit(c){ const r = window.devicePixelRatio||1, w = c.clientWidth, h = c.clientHeight;
+  c.width = w*r; c.height = h*r; const g = c.getContext('2d'); g.setTransform(r,0,0,r,0,0); return [g,w,h]; }
+function idxAt(tt){ let lo=0, hi=N-1; while(hi-lo>1){ const m=(lo+hi)>>1; if(D.t[m]<=tt) lo=m; else hi=m; } return lo; }
 
-    anim = FuncAnimation(fig, update, frames=len(idx), blit=False)
-    path = os.path.join(tempfile.mkdtemp(), "anim.gif")
-    anim.save(path, writer=PillowWriter(fps=fps), dpi=75)
-    plt.close(fig)
-    with open(path, "rb") as f:
-        return f.read()
+// ---- slope scene, same geometry as the static picture
+const b = D.beta*Math.PI/180, e=[Math.cos(b),Math.sin(b)], n=[Math.sin(b),-Math.cos(b)];
+const L=10, DS=1.3, BW=1.8, T0=5.6, scale = D.D>1e-6 ? 2.0/D.D : 0;
+const crest=[e[0]*L,e[1]*L], xL=-4, xR=crest[0]+4, yB=-DS/Math.cos(b)-1.5, yT=crest[1]+1.6;
+const P=(t,off)=>[e[0]*t+n[0]*off, e[1]*t+n[1]*off];
+
+function drawScene(i){
+  const [g,w,h] = fit(scene);
+  const s = Math.min(w/(xR-xL), h/(yT-yB)), ox=(w-s*(xR-xL))/2;
+  const X=x=>ox+(x-xL)*s, Y=y=>h-(y-yB)*s;
+  const line=(p,q)=>{g.beginPath();g.moveTo(X(p[0]),Y(p[1]));g.lineTo(X(q[0]),Y(q[1]));g.stroke();};
+  g.clearRect(0,0,w,h);
+  g.fillStyle='#e8dcc4'; g.beginPath();
+  [[xL,yB],[xL,0],[0,0],crest,[xR,crest[1]],[xR,yB]].forEach((p,k)=>k?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1])));
+  g.fill();
+  g.strokeStyle='#b8a27a'; g.lineWidth=2.5; g.beginPath(); g.moveTo(X(xL),Y(0)); g.lineTo(X(0),Y(0));
+  g.lineTo(X(crest[0]),Y(crest[1])); g.lineTo(X(xR),Y(crest[1])); g.stroke();
+  if(D.wl!==null){ g.strokeStyle='#2f7fc1'; g.lineWidth=2; g.setLineDash([]); line(P(0.9,DS*D.wl),P(L-0.1,DS*D.wl)); }
+  g.strokeStyle='#222'; g.lineWidth=1.6; g.setLineDash([7,5]); line(P(0.6,DS),P(L-0.3,DS)); g.setLineDash([]);
+  // start position (faint)
+  const blk=t0=>[P(t0,DS),P(t0+BW,DS),P(t0+BW,0),P(t0,0)];
+  const poly=(pts)=>{g.beginPath(); pts.forEach((p,k)=>k?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1]))); g.closePath();};
+  if(scale){ g.strokeStyle='#999'; g.setLineDash([3,3]); g.lineWidth=1; poly(blk(T0)); g.stroke(); g.setLineDash([]); }
+  g.fillStyle=D.colour; g.strokeStyle='#000'; g.lineWidth=1.3; poly(blk(T0 - D.d[i]*scale)); g.fill(); g.stroke();
+  const sliding = D.v[i] > 0;
+  g.font='bold 15px sans-serif'; g.fillStyle = sliding ? '#c0392b' : '#555';
+  g.fillText(sliding ? 'SLIDING' : 'at rest', 12, 22);
+  g.font='14px monospace'; g.fillStyle='#222';
+  g.fillText('D = '+D.d[i].toFixed(2)+' cm', 12, 42);
+  g.fillText('a = '+(D.a[i]>=0?'+':'')+D.a[i].toFixed(3)+' g', 12, 60);
+  g.font='12px sans-serif'; g.fillStyle='#777'; g.textAlign='right';
+  g.fillText(D.name+'  ·  polarity '+D.pol+(scale?'  ·  movement exaggerated':''), w-10, 18);
+  g.textAlign='left';
+}
+
+// ---- a, v, D plots
+const series=[['a (g)',D.a,'#222'],['v rel (cm/s)',D.v,D.colour],['D (cm)',D.d,D.colour]];
+function drawPlots(i){
+  const [g,w,h] = fit(plots); g.clearRect(0,0,w,h);
+  const L0=92, R0=12, ph=(h-30)/3;
+  series.forEach(([lab,y,col],k)=>{
+    const y0=k*ph+6, y1=y0+ph-18;
+    let lo=Math.min(...y), hi=Math.max(...y); if(k===0){lo=Math.min(lo,-D.ky);hi=Math.max(hi,D.ky);} if(k>0) lo=0;
+    if(hi-lo<1e-9) hi=lo+1; const pad=(hi-lo)*0.08; lo-= k===0?pad:0; hi+=pad;
+    const X=t=>L0+(t/T)*(w-L0-R0), Y=v=>y1-(v-lo)/(hi-lo)*(y1-y0);
+    g.strokeStyle='#ddd'; g.lineWidth=1; g.strokeRect(L0,y0,w-L0-R0,y1-y0);
+    if(k===0){ g.strokeStyle='#b23a3a'; g.setLineDash([5,4]); g.beginPath(); g.moveTo(L0,Y(D.ky)); g.lineTo(w-R0,Y(D.ky)); g.stroke(); g.setLineDash([]);
+      g.fillStyle='#b23a3a'; g.font='11px sans-serif'; g.textAlign='right'; g.fillText('ky = '+D.ky.toFixed(3)+' g', w-R0-4, Y(D.ky)-4); g.textAlign='left'; }
+    const path=(n0,n1,c,lw)=>{g.strokeStyle=c; g.lineWidth=lw; g.beginPath(); for(let j=n0;j<=n1;j++){ j===n0?g.moveTo(X(D.t[j]),Y(y[j])):g.lineTo(X(D.t[j]),Y(y[j])); } g.stroke();};
+    path(0,N-1,'#e2e2e2',1); path(0,i,col,1.3);
+    g.strokeStyle='#555'; g.lineWidth=1; g.beginPath(); g.moveTo(X(D.t[i]),y0); g.lineTo(X(D.t[i]),y1); g.stroke();
+    g.fillStyle='#333'; g.font='12px sans-serif'; g.fillText(lab, 4, (y0+y1)/2+4);
+    g.fillStyle='#888'; g.font='10px sans-serif'; g.textAlign='right'; g.fillText(hi.toFixed(hi<1?2:1), L0-4, y0+10); g.fillText(lo.toFixed(lo>-1&&lo<1?2:1), L0-4, y1); g.textAlign='left';
+    if(k===2){ g.fillStyle='#666'; [0,0.25,0.5,0.75,1].forEach(f=>{ g.fillText((f*T).toFixed(1), X(f*T)-8, y1+13); }); g.fillText('Time (s)', (w+L0)/2-20, y1+26); }
+  });
+}
+
+function render(){ const i=idxAt(time); drawScene(i); drawPlots(i);
+  slider.value=Math.round(time/T*1000); clock.textContent='t = '+time.toFixed(2)+' s'; }
+function tick(ts){ if(!playing){last=null;return;} if(last!==null){ time+=(ts-last)/1000*parseFloat(speedSel.value); }
+  last=ts; if(time>=T){time=T; playing=false; btn.innerHTML='&#9654; Play';} render(); if(playing) requestAnimationFrame(tick); }
+btn.onclick=()=>{ if(time>=T) time=0; playing=!playing; btn.innerHTML=playing?'&#10074;&#10074; Pause':'&#9654; Play'; if(playing) requestAnimationFrame(tick); };
+document.getElementById('restart').onclick=()=>{ time=0; playing=true; btn.innerHTML='&#10074;&#10074; Pause'; last=null; requestAnimationFrame(tick); };
+slider.oninput=()=>{ time=slider.value/1000*T; render(); };
+window.addEventListener('resize', render);
+render();
+</script>
+"""
